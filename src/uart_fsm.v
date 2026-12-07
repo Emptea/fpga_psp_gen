@@ -28,8 +28,12 @@ module uart_fsm (
     localparam [7:0] SET_PULSE = 8'h02, SET_DELAY = 8'h03;
     localparam [7:0] SET_LENGTH = 8'h04, SET_CUSTOM = 8'h05, RESPONSE_HEADER = 8'hBB;
     localparam [7:0] STATUS_OK = 8'h00, STATUS_BAD_LENGTH = 8'h01;
+    localparam [7:0] STATUS_UNKNOWN_COMMAND = 8'h02, STATUS_BAD_GENERATOR = 8'h03;
 
     reg [2:0] state;
+    // Inter-byte timeout: 20 ms at the 27 MHz UART clock.
+    localparam [19:0] RX_TIMEOUT_LAST = 20'd539999;
+    reg [19:0] rx_idle_ticks;
     reg [7:0] command_byte, argument_byte, crc_high_byte;
     reg [7:0] generator_byte;
     reg [7:0] length_low_byte;
@@ -68,7 +72,12 @@ module uart_fsm (
     wire length_valid = requested_length == 16'd127 || requested_length == 16'd255 ||
                         requested_length == 16'd511 || requested_length == 16'd1023 ||
                         requested_length == 16'd2047 || requested_length == 16'd4095;
+    wire command_known = (command_byte == SET_ENABLE) || (command_byte == SET_PULSE) ||
+                         (command_byte == SET_DELAY) || (command_byte == SET_LENGTH) ||
+                         (command_byte == SET_CUSTOM);
     wire [7:0] response_status =
+        !command_known ? STATUS_UNKNOWN_COMMAND :
+        (generator_byte > 8'h01) ? STATUS_BAD_GENERATOR :
         (command_byte == SET_LENGTH && !length_valid) ? STATUS_BAD_LENGTH : STATUS_OK;
     wire [15:0] response_crc = crc_next(
         crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), command_byte), response_status);
@@ -77,13 +86,13 @@ module uart_fsm (
     assign tx_data_o = response[39:32];
     assign tx_valid_o = (response_bytes_left != 0);
 
-    wire command_supported = (command_byte == SET_ENABLE && argument_byte <= 8'h01) ||
-                             (command_byte == SET_PULSE) || (command_byte == SET_DELAY) ||
-                             (command_byte == SET_LENGTH) || (command_byte == SET_CUSTOM);
+    wire silent_argument_error = command_byte == SET_ENABLE &&
+                                 generator_byte <= 8'h01 && argument_byte > 8'h01;
     wire [3:0] timing_offset = {generator_byte[0], 3'b000};
 
     always @(posedge clk_i or negedge rstn_i) begin
         if (!rstn_i) begin
+            rx_idle_ticks <= 20'd0;
             state <= HEADER;
             command_byte <= 8'h00;
             generator_byte <= 8'h00;
@@ -110,6 +119,7 @@ module uart_fsm (
                 response_bytes_left <= response_bytes_left - 3'd1;
             end
         end else if (rx_valid_i && rx_ready_o) begin
+            rx_idle_ticks <= 20'd0;
             case (state)
                 HEADER: if (rx_data_i == SYNC_BYTE) begin
                     crc <= crc_next(16'hFFFF, rx_data_i);
@@ -161,29 +171,30 @@ module uart_fsm (
                     state <= CRC_LOW;
                 end
                 CRC_LOW: begin
-                    if ({crc_high_byte, rx_data_i} == crc && command_supported &&
-                        generator_byte <= 8'h01) begin
-                        case (command_byte)
-                            SET_ENABLE: generator_enable_o[generator_byte[0]] <= argument_byte[0];
-                            SET_PULSE: begin
-                                pulse_ticks_o <= argument_byte;
-                                timing_update_o <= ~timing_update_o;
-                            end
-                            SET_DELAY: begin
-                                delay_ticks_o[timing_offset +: 8] <= argument_byte;
-                                timing_update_o <= ~timing_update_o;
-                            end
-                            SET_LENGTH: if (length_valid) begin
-                                length_o <= requested_length[11:0];
-                                timing_update_o <= ~timing_update_o;
-                            end
-                            SET_CUSTOM: begin
-                                published_banks_o[generator_byte[0] * 2 +: 2] <= upload_bank;
-                                custom_enable_o[generator_byte[0]] <= 1'b1;
-                                custom_first_bytes_o[timing_offset +: 8] <= upload_first_byte;
-                                timing_update_o <= ~timing_update_o;
-                            end
-                        endcase
+                    if ({crc_high_byte, rx_data_i} == crc && !silent_argument_error) begin
+                        if (response_status == STATUS_OK) begin
+                            case (command_byte)
+                                SET_ENABLE: generator_enable_o[generator_byte[0]] <= argument_byte[0];
+                                SET_PULSE: begin
+                                    pulse_ticks_o <= argument_byte;
+                                    timing_update_o <= ~timing_update_o;
+                                end
+                                SET_DELAY: begin
+                                    delay_ticks_o[timing_offset +: 8] <= argument_byte;
+                                    timing_update_o <= ~timing_update_o;
+                                end
+                                SET_LENGTH: begin
+                                    length_o <= requested_length[11:0];
+                                    timing_update_o <= ~timing_update_o;
+                                end
+                                SET_CUSTOM: begin
+                                    published_banks_o[generator_byte[0] * 2 +: 2] <= upload_bank;
+                                    custom_enable_o[generator_byte[0]] <= 1'b1;
+                                    custom_first_bytes_o[timing_offset +: 8] <= upload_first_byte;
+                                    timing_update_o <= ~timing_update_o;
+                                end
+                            endcase
+                        end
                         response <= {RESPONSE_HEADER, command_byte, response_status, response_crc};
                         response_bytes_left <= 3'd5;
                     end
@@ -191,6 +202,13 @@ module uart_fsm (
                 end
                 default: state <= HEADER;
             endcase
+        end else if (state != HEADER) begin
+            if (rx_idle_ticks == RX_TIMEOUT_LAST) begin
+                state <= HEADER;
+                rx_idle_ticks <= 20'd0;
+            end else begin
+                rx_idle_ticks <= rx_idle_ticks + 1'b1;
+            end
         end
     end
 endmodule
