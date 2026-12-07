@@ -2,17 +2,26 @@
 
 import argparse
 import binascii
+from pathlib import Path
 import sys
 
 
-def byte_value(text):
+def unsigned_value(text, maximum):
     try:
         value = int(text, 16 if text.lower().startswith("0x") else 10)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("expected a decimal or 0x-prefixed byte") from exc
-    if not 0 <= value <= 255:
-        raise argparse.ArgumentTypeError("value must be in the range 0..255")
+        raise argparse.ArgumentTypeError("expected a decimal or 0x-prefixed integer") from exc
+    if not 0 <= value <= maximum:
+        raise argparse.ArgumentTypeError(f"value must be in the range 0..{maximum}")
     return value
+
+
+def byte_value(text):
+    return unsigned_value(text, 255)
+
+
+def word_value(text):
+    return unsigned_value(text, 65535)
 
 
 def frame(*fields):
@@ -34,6 +43,12 @@ def main():
     commands.add_parser("delay", help="set delay from SYNC in ticks").add_argument(
         "ticks", type=byte_value
     )
+    commands.add_parser("length", help="set shared PSP length (127, 255, 511, 1023, 2047, 4095)").add_argument(
+        "bits", type=word_value
+    )
+    commands.add_parser("upload", help="upload 512 bytes from a HEX .txt or binary file").add_argument(
+        "file", type=Path
+    )
     args = parser.parse_args()
 
     try:
@@ -42,12 +57,30 @@ def main():
         print("Install pySerial: python -m pip install pyserial", file=sys.stderr)
         return 1
 
-    if args.action in ("on", "off"):
+    if args.action == "upload":
+        command = 0x05
+        try:
+            if args.file.suffix.lower() == ".txt":
+                argument = bytes.fromhex(args.file.read_text(encoding="utf-8-sig"))
+            else:
+                argument = args.file.read_bytes()
+        except OSError as exc:
+            parser.error(str(exc))
+        except ValueError:
+            parser.error("the text file must contain HEX byte pairs; spaces and newlines are optional")
+        if len(argument) != 512:
+            parser.error("upload requires exactly 512 bytes")
+    elif args.action == "length":
+        command = 0x04
+        argument = args.bits.to_bytes(2, "big")
+    elif args.action in ("on", "off"):
         command, argument = 0x01, int(args.action == "on")
     else:
         command, argument = (0x02 if args.action == "width" else 0x03), args.ticks
 
-    request = frame(0xAA, command, args.generator, argument)
+    if args.action not in ("length", "upload"):
+        argument = bytes((argument,))
+    request = frame(0xAA, command, args.generator, *argument)
     try:
         with serial.Serial(args.port, 115200, timeout=1, write_timeout=1) as port:
             port.reset_input_buffer()
@@ -60,6 +93,9 @@ def main():
 
     received = response.hex(" ").upper() if response else "<timeout>"
     print(f"RX: {received}")
+    if command == 0x04 and response == frame(0xBB, command, 0x01):
+        print("FPGA rejected the PSP length", file=sys.stderr)
+        return 1
     expected = frame(0xBB, command, 0x00)
     if response != expected:
         print(f"Expected: {expected.hex(' ').upper()}", file=sys.stderr)

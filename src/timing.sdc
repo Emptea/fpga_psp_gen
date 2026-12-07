@@ -10,6 +10,7 @@ set_false_path -from [get_clocks {clk}] -to [get_regs {gen_enable_meta* timing_u
 
 # The UART timing bytes are held stable while the toggle crosses two stages.
 # Bound their data paths so they settle before the delayed update is consumed.
-set_max_delay -from [get_clocks {clk}] -to [get_regs {psp_pulse_ticks* psp_delay_ticks*}] 10
+set_max_delay -from [get_clocks {clk}] -to [get_regs {psp_pulse_ticks* psp_delay_ticks* psp_length* psp_published_banks* psp_custom_enable* psp_first_bytes*}] 10
 # Capture is qualified by the synchronized toggle, not by adjacent clock edges.
-set_false_path -hold -from [get_clocks {clk}] -to [get_regs {psp_pulse_ticks* psp_delay_ticks*}]
+set_false_path -hold -from [get_clocks {clk}] -to [get_regs {psp_pulse_ticks* psp_delay_ticks* psp_length* psp_published_banks* psp_custom_enable* psp_first_bytes*}]
+set_false_path -to [get_regs {active_banks_meta*}]

@@ -7,23 +7,46 @@ module uart_fsm (
     output reg  [1:0] generator_enable_o,
     output reg  [7:0] pulse_ticks_o,
     output reg [15:0] delay_ticks_o,
+    output reg [11:0] length_o,
+    input wire [3:0] active_banks_i,
+    output reg [3:0] published_banks_o,
+    output reg [1:0] custom_enable_o,
+    output reg [15:0] custom_first_bytes_o,
+    output wire upload_write_o,
+    output wire upload_generator_o,
+    output wire [10:0] upload_address_o,
+    output wire [7:0] upload_data_o,
     output reg        timing_update_o,
     output wire [7:0] tx_data_o,
     output wire       tx_valid_o,
     input  wire       tx_ready_i
 );
     localparam [2:0] HEADER = 3'd0, COMMAND = 3'd1, GENERATOR = 3'd2,
-                     ARGUMENT = 3'd3, CRC_HIGH = 3'd4, CRC_LOW = 3'd5;
+                     ARGUMENT = 3'd3, CRC_HIGH = 3'd4, CRC_LOW = 3'd5,
+                     LENGTH_LOW = 3'd6, UPLOAD = 3'd7;
     localparam [7:0] SYNC_BYTE = 8'hAA, SET_ENABLE = 8'h01;
     localparam [7:0] SET_PULSE = 8'h02, SET_DELAY = 8'h03;
-    localparam [7:0] RESPONSE_HEADER = 8'hBB, STATUS_OK = 8'h00;
+    localparam [7:0] SET_LENGTH = 8'h04, SET_CUSTOM = 8'h05, RESPONSE_HEADER = 8'hBB;
+    localparam [7:0] STATUS_OK = 8'h00, STATUS_BAD_LENGTH = 8'h01;
 
     reg [2:0] state;
     reg [7:0] command_byte, argument_byte, crc_high_byte;
     reg [7:0] generator_byte;
+    reg [7:0] length_low_byte;
     reg [15:0] crc;
     reg [39:0] response;
     reg [2:0] response_bytes_left;
+    reg [8:0] upload_index;
+    reg [1:0] upload_bank;
+    reg [7:0] upload_first_byte;
+    wire [1:0] active_bank = active_banks_i[rx_data_i[0] * 2 +: 2];
+    wire [1:0] published_bank = published_banks_o[rx_data_i[0] * 2 +: 2];
+
+    assign upload_write_o = rx_ready_o && rx_valid_i && state == UPLOAD &&
+                            generator_byte <= 8'h01;
+    assign upload_generator_o = generator_byte[0];
+    assign upload_address_o = {upload_bank, upload_index};
+    assign upload_data_o = rx_data_i;
 
     // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, MSB first, xorout 0.
     // Request CRC covers header, command, generator and argument.
@@ -41,15 +64,22 @@ module uart_fsm (
         end
     endfunction
 
+    wire [15:0] requested_length = {argument_byte, length_low_byte};
+    wire length_valid = requested_length == 16'd127 || requested_length == 16'd255 ||
+                        requested_length == 16'd511 || requested_length == 16'd1023 ||
+                        requested_length == 16'd2047 || requested_length == 16'd4095;
+    wire [7:0] response_status =
+        (command_byte == SET_LENGTH && !length_valid) ? STATUS_BAD_LENGTH : STATUS_OK;
     wire [15:0] response_crc = crc_next(
-        crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), command_byte), STATUS_OK);
+        crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), command_byte), response_status);
 
     assign rx_ready_o = rstn_i && !tx_valid_o;
     assign tx_data_o = response[39:32];
     assign tx_valid_o = (response_bytes_left != 0);
 
     wire command_supported = (command_byte == SET_ENABLE && argument_byte <= 8'h01) ||
-                             (command_byte == SET_PULSE) || (command_byte == SET_DELAY);
+                             (command_byte == SET_PULSE) || (command_byte == SET_DELAY) ||
+                             (command_byte == SET_LENGTH) || (command_byte == SET_CUSTOM);
     wire [3:0] timing_offset = {generator_byte[0], 3'b000};
 
     always @(posedge clk_i or negedge rstn_i) begin
@@ -58,11 +88,19 @@ module uart_fsm (
             command_byte <= 8'h00;
             generator_byte <= 8'h00;
             argument_byte <= 8'h00;
+            length_low_byte <= 8'h00;
             crc_high_byte <= 8'h00;
             crc <= 16'hFFFF;
             generator_enable_o <= 2'b11;
             pulse_ticks_o <= 8'd4;
             delay_ticks_o <= 16'd0;
+            length_o <= 12'd127;
+            published_banks_o <= 4'd0;
+            custom_enable_o <= 2'b00;
+            custom_first_bytes_o <= 0;
+            upload_first_byte <= 0;
+            upload_index <= 0;
+            upload_bank <= 0;
             timing_update_o <= 1'b0;
             response <= 40'h0;
             response_bytes_left <= 3'd0;
@@ -85,10 +123,36 @@ module uart_fsm (
                 GENERATOR: begin
                     generator_byte <= rx_data_i;
                     crc <= crc_next(crc, rx_data_i);
-                    state <= ARGUMENT;
+                    if (command_byte == SET_CUSTOM) begin
+                        // Keep both the bank being played and the published bank intact.
+                        if (active_bank != 0 && published_bank != 0)
+                            upload_bank <= 2'd0;
+                        else if (active_bank != 1 && published_bank != 1)
+                            upload_bank <= 2'd1;
+                        else
+                            upload_bank <= 2'd2;
+                        upload_index <= 0;
+                        state <= UPLOAD;
+                    end else begin
+                        state <= ARGUMENT;
+                    end
+                end
+                UPLOAD: begin
+                    crc <= crc_next(crc, rx_data_i);
+                    if (upload_index == 0)
+                        upload_first_byte <= rx_data_i;
+                    if (&upload_index)
+                        state <= CRC_HIGH;
+                    else
+                        upload_index <= upload_index + 1'b1;
                 end
                 ARGUMENT: begin
                     argument_byte <= rx_data_i;
+                    crc <= crc_next(crc, rx_data_i);
+                    state <= (command_byte == SET_LENGTH) ? LENGTH_LOW : CRC_HIGH;
+                end
+                LENGTH_LOW: begin
+                    length_low_byte <= rx_data_i;
                     crc <= crc_next(crc, rx_data_i);
                     state <= CRC_HIGH;
                 end
@@ -109,8 +173,18 @@ module uart_fsm (
                                 delay_ticks_o[timing_offset +: 8] <= argument_byte;
                                 timing_update_o <= ~timing_update_o;
                             end
+                            SET_LENGTH: if (length_valid) begin
+                                length_o <= requested_length[11:0];
+                                timing_update_o <= ~timing_update_o;
+                            end
+                            SET_CUSTOM: begin
+                                published_banks_o[generator_byte[0] * 2 +: 2] <= upload_bank;
+                                custom_enable_o[generator_byte[0]] <= 1'b1;
+                                custom_first_bytes_o[timing_offset +: 8] <= upload_first_byte;
+                                timing_update_o <= ~timing_update_o;
+                            end
                         endcase
-                        response <= {RESPONSE_HEADER, command_byte, STATUS_OK, response_crc};
+                        response <= {RESPONSE_HEADER, command_byte, response_status, response_crc};
                         response_bytes_left <= 3'd5;
                     end
                     state <= HEADER;
