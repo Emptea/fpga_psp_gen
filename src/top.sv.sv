@@ -57,11 +57,14 @@ module top (
     wire uart_timing_update;
     reg [7:0] psp_pulse_ticks;
     reg [15:0] psp_delay_ticks;
-    reg [1:0] timing_update_sync;
+    (* syn_keep = 1 *) reg timing_update_meta;
+    reg timing_update_sync;
     reg timing_update_seen;
-    reg [1:0] gen_enable_meta, gen_enable_sync;
-    reg [1:0] psp_reset_sync;
+    (* syn_keep = 1 *) reg [1:0] gen_enable_meta;
+    reg [1:0] gen_enable_sync;
+    (* syn_keep = 1 *) reg [1:0] psp_reset_sync;
     wire psp_start;
+    wire [7:0] frame_pulse_ticks;
 
     Gowin_rPLL pll_inst(
         .clkout(clk_100mhz), //output clkout
@@ -69,22 +72,29 @@ module top (
     );
 
     always @(posedge clk_100mhz or negedge rst_n) begin
-        if (!rst_n) begin
+        if (!rst_n)
             psp_reset_sync <= 2'b00;
+        else
+            psp_reset_sync <= {psp_reset_sync[0], 1'b1};
+    end
+
+    always @(posedge clk_100mhz) begin
+        if (!psp_reset_sync[1]) begin
             gen_enable_sync <= 2'b00;
             gen_enable_meta <= 2'b00;
-            timing_update_sync <= 2'b00;
+            timing_update_meta <= 1'b0;
+            timing_update_sync <= 1'b0;
             timing_update_seen <= 1'b0;
             psp_pulse_ticks <= 8'd4;
             psp_delay_ticks <= 16'd0;
         end else begin
-            psp_reset_sync <= {psp_reset_sync[0], 1'b1};
             gen_enable_meta <= gen_enable;
             gen_enable_sync <= gen_enable_meta;
             // Timing bytes remain stable until another complete UART frame.
-            timing_update_sync <= {timing_update_sync[0], uart_timing_update};
-            if (timing_update_sync[1] != timing_update_seen) begin
-                timing_update_seen <= timing_update_sync[1];
+            timing_update_meta <= uart_timing_update;
+            timing_update_sync <= timing_update_meta;
+            if (timing_update_sync != timing_update_seen) begin
+                timing_update_seen <= timing_update_sync;
                 psp_pulse_ticks <= uart_pulse_ticks;
                 psp_delay_ticks <= uart_delay_ticks;
             end
@@ -95,6 +105,7 @@ module top (
         .clk_i          (clk_100mhz),
         .rstn_i         (psp_reset_sync[1]),
         .pulse_ticks_i  (psp_pulse_ticks),
+        .frame_pulse_ticks_o (frame_pulse_ticks),
         .start_o        (psp_start),
         .sync_o         (prbs_sync)
     );
@@ -104,7 +115,7 @@ module top (
         .rstn_i        (psp_reset_sync[1]),
         .enable_i      (gen_enable_sync[0]),
         .start_i       (psp_start),
-        .pulse_ticks_i (psp_pulse_ticks),
+        .pulse_ticks_i (frame_pulse_ticks),
         .delay_ticks_i (psp_delay_ticks[7:0]),
         .data_o        (prbs0_data)
     );
@@ -114,7 +125,7 @@ module top (
         .rstn_i        (psp_reset_sync[1]),
         .enable_i      (gen_enable_sync[1]),
         .start_i       (psp_start),
-        .pulse_ticks_i (psp_pulse_ticks),
+        .pulse_ticks_i (frame_pulse_ticks),
         .delay_ticks_i (psp_delay_ticks[15:8]),
         .data_o        (prbs1_data)
     );
