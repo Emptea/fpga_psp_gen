@@ -18,6 +18,10 @@ IO_PORT "data1_p" PULL_MODE=NONE;
 IO_LOC "sync_p" 25,26;
 IO_PORT "sync_p" PULL_MODE=NONE;
 
+// LVDS delayed SYNC
+IO_LOC "sync_delayed_p" 31,32;
+IO_PORT "sync_delayed_p" PULL_MODE=NONE;
+
 // Onboard USB-UART (BL702), 3.3 V.
 IO_LOC "uart_rx" 18;
 IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;

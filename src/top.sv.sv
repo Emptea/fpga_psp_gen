@@ -12,6 +12,8 @@ module top (
 
         output wire sync_p,
         output wire sync_n,
+        output wire sync_delayed_p,
+        output wire sync_delayed_n,
 
         input  wire uart_rx,
         output wire uart_tx
@@ -21,7 +23,7 @@ module top (
     localparam integer UART_BAUD = 115200;
     localparam integer CLK_FREQ = 27_000_000;
     localparam integer CLK_PLL_FREQ = 100_000_000;
-    
+
 
     (* syn_keep = 1 *) wire rst_n;
     imitate_reset_on_power_up i_reset_on_power_up (clk, rst_n);
@@ -54,6 +56,7 @@ module top (
     wire [1:0] gen_enable;
     wire [7:0] uart_pulse_ticks;
     wire [15:0] uart_delay_ticks;
+    wire [7:0] uart_sync_delay_ticks;
     wire [11:0] uart_length;
     wire [3:0] uart_published_banks, active_banks;
     wire [1:0] uart_custom_enable, frame_custom;
@@ -68,6 +71,7 @@ module top (
     wire uart_timing_update;
     reg [7:0] psp_pulse_ticks;
     reg [15:0] psp_delay_ticks;
+    reg [7:0] psp_sync_delay_ticks;
     reg [11:0] psp_length;
     reg [3:0] psp_published_banks, frame_banks;
     reg [1:0] psp_custom_enable;
@@ -79,23 +83,37 @@ module top (
     reg [1:0] gen_enable_sync;
     (* syn_keep = 1 *) reg [1:0] psp_reset_sync;
     wire psp_start;
+    reg [255:0] sync_history;
+    wire psp_start_delayed = psp_sync_delay_ticks == 0 ? psp_start :
+         sync_history[psp_sync_delay_ticks];
+
+    always @(posedge clk_100mhz)
+    begin
+        if (!psp_reset_sync[1])
+            sync_history <= 256'd0;
+        else
+            sync_history <= {sync_history[254:1], psp_start, 1'b0};
+    end
     wire [7:0] frame_pulse_reload;
     wire [11:0] frame_length;
 
     Gowin_rPLL pll_inst(
-        .clkout(clk_100mhz), //output clkout
-        .clkin(clk) //input clkin
-    );
+                   .clkout(clk_100mhz), //output clkout
+                   .clkin(clk) //input clkin
+               );
 
-    always @(posedge clk_100mhz or negedge rst_n) begin
+    always @(posedge clk_100mhz or negedge rst_n)
+    begin
         if (!rst_n)
             psp_reset_sync <= 2'b00;
         else
             psp_reset_sync <= {psp_reset_sync[0], 1'b1};
     end
 
-    always @(posedge clk_100mhz) begin
-        if (!psp_reset_sync[1]) begin
+    always @(posedge clk_100mhz)
+    begin
+        if (!psp_reset_sync[1])
+        begin
             gen_enable_sync <= 2'b00;
             gen_enable_meta <= 2'b00;
             timing_update_meta <= 1'b0;
@@ -103,104 +121,114 @@ module top (
             timing_update_seen <= 1'b0;
             psp_pulse_ticks <= 8'd4;
             psp_delay_ticks <= 16'd0;
+            psp_sync_delay_ticks <= 8'd0;
             psp_length <= 12'd127;
             psp_published_banks <= 0;
             psp_custom_enable <= 0;
             psp_first_bytes <= 0;
             frame_banks <= 0;
             frame_first_bytes <= 0;
-        end else begin
+        end
+        else
+        begin
             gen_enable_meta <= gen_enable;
             gen_enable_sync <= gen_enable_meta;
             // Timing bytes remain stable until another complete UART frame.
             timing_update_meta <= uart_timing_update;
             timing_update_sync <= timing_update_meta;
-            if (timing_update_sync != timing_update_seen) begin
+            if (timing_update_sync != timing_update_seen)
+            begin
                 timing_update_seen <= timing_update_sync;
                 psp_pulse_ticks <= uart_pulse_ticks;
                 psp_delay_ticks <= uart_delay_ticks;
+                psp_sync_delay_ticks <= uart_sync_delay_ticks;
                 psp_length <= uart_length;
                 psp_published_banks <= uart_published_banks;
                 psp_custom_enable <= uart_custom_enable;
                 psp_first_bytes <= uart_first_bytes;
             end
-            if (psp_start) begin
+            if (psp_start)
+            begin
                 frame_banks <= psp_published_banks;
                 frame_first_bytes <= psp_first_bytes;
             end
         end
     end
 
-    always @(posedge clk) begin
-        if (!rst_n) begin
+    always @(posedge clk)
+    begin
+        if (!rst_n)
+        begin
             active_banks_meta <= 0;
             uart_active_banks <= 0;
-        end else begin
+        end
+        else
+        begin
             active_banks_meta <= active_banks;
             uart_active_banks <= active_banks_meta;
         end
     end
 
     psp_custom_store custom0_store (
-        .write_clk_i(clk), .write_i(upload_write && !upload_generator),
-        .write_address_i(upload_address), .write_data_i(upload_data),
-        .read_clk_i(clk_100mhz), .read_address_i(custom0_address),
-        .read_data_o(custom0_data)
-    );
+                         .write_clk_i(clk), .write_i(upload_write && !upload_generator),
+                         .write_address_i(upload_address), .write_data_i(upload_data),
+                         .read_clk_i(clk_100mhz), .read_address_i(custom0_address),
+                         .read_data_o(custom0_data)
+                     );
 
     psp_custom_store custom1_store (
-        .write_clk_i(clk), .write_i(upload_write && upload_generator),
-        .write_address_i(upload_address), .write_data_i(upload_data),
-        .read_clk_i(clk_100mhz), .read_address_i(custom1_address),
-        .read_data_o(custom1_data)
-    );
+                         .write_clk_i(clk), .write_i(upload_write && upload_generator),
+                         .write_address_i(upload_address), .write_data_i(upload_data),
+                         .read_clk_i(clk_100mhz), .read_address_i(custom1_address),
+                         .read_data_o(custom1_data)
+                     );
 
     psp_sync sync_inst (
-        .clk_i          (clk_100mhz),
-        .rstn_i         (psp_reset_sync[1]),
-        .pulse_ticks_i  (psp_pulse_ticks),
-        .length_i       (psp_length),
-        .custom_i       (psp_custom_enable),
-        .frame_pulse_reload_o (frame_pulse_reload),
-        .frame_length_o (frame_length),
-        .frame_custom_o (frame_custom),
-        .start_o        (psp_start),
-        .sync_o         (prbs_sync)
-    );
+                 .clk_i          (clk_100mhz),
+                 .rstn_i         (psp_reset_sync[1]),
+                 .pulse_ticks_i  (psp_pulse_ticks),
+                 .length_i       (psp_length),
+                 .custom_i       (psp_custom_enable),
+                 .frame_pulse_reload_o (frame_pulse_reload),
+                 .frame_length_o (frame_length),
+                 .frame_custom_o (frame_custom),
+                 .start_o        (psp_start),
+                 .sync_o         (prbs_sync)
+             );
 
     psp_generator #(.TIMING_WIDTH(8)) psp0_inst (
-        .clk_i         (clk_100mhz),
-        .rstn_i        (psp_reset_sync[1]),
-        .enable_i      (gen_enable_sync[0]),
-        .start_i       (psp_start),
-        .pulse_reload_i (frame_pulse_reload),
-        .delay_ticks_i (psp_delay_ticks[7:0]),
-        .length_i      (frame_length),
-        .custom_i      (frame_custom[0]),
-        .published_bank_i (frame_banks[1:0]),
-        .first_byte_i  (frame_first_bytes[7:0]),
-        .custom_read_data_i (custom0_data),
-        .custom_read_address_o (custom0_address),
-        .active_bank_o (active_banks[1:0]),
-        .data_o        (prbs0_data)
-    );
+                      .clk_i         (clk_100mhz),
+                      .rstn_i        (psp_reset_sync[1]),
+                      .enable_i      (gen_enable_sync[0]),
+                      .start_i       (psp_start),
+                      .pulse_reload_i (frame_pulse_reload),
+                      .delay_ticks_i (psp_delay_ticks[7:0]),
+                      .length_i      (frame_length),
+                      .custom_i      (frame_custom[0]),
+                      .published_bank_i (frame_banks[1:0]),
+                      .first_byte_i  (frame_first_bytes[7:0]),
+                      .custom_read_data_i (custom0_data),
+                      .custom_read_address_o (custom0_address),
+                      .active_bank_o (active_banks[1:0]),
+                      .data_o        (prbs0_data)
+                  );
 
     psp_generator #(.TIMING_WIDTH(8)) psp1_inst (
-        .clk_i         (clk_100mhz),
-        .rstn_i        (psp_reset_sync[1]),
-        .enable_i      (gen_enable_sync[1]),
-        .start_i       (psp_start),
-        .pulse_reload_i (frame_pulse_reload),
-        .delay_ticks_i (psp_delay_ticks[15:8]),
-        .length_i      (frame_length),
-        .custom_i      (frame_custom[1]),
-        .published_bank_i (frame_banks[3:2]),
-        .first_byte_i  (frame_first_bytes[15:8]),
-        .custom_read_data_i (custom1_data),
-        .custom_read_address_o (custom1_address),
-        .active_bank_o (active_banks[3:2]),
-        .data_o        (prbs1_data)
-    );
+                      .clk_i         (clk_100mhz),
+                      .rstn_i        (psp_reset_sync[1]),
+                      .enable_i      (gen_enable_sync[1]),
+                      .start_i       (psp_start),
+                      .pulse_reload_i (frame_pulse_reload),
+                      .delay_ticks_i (psp_delay_ticks[15:8]),
+                      .length_i      (frame_length),
+                      .custom_i      (frame_custom[1]),
+                      .published_bank_i (frame_banks[3:2]),
+                      .first_byte_i  (frame_first_bytes[15:8]),
+                      .custom_read_data_i (custom1_data),
+                      .custom_read_address_o (custom1_address),
+                      .active_bank_o (active_banks[3:2]),
+                      .data_o        (prbs1_data)
+                  );
 
     // ========================================
     // COMPLEMENTARY DIFFERENTIAL OUTPUT BUFFERS
@@ -218,9 +246,15 @@ module top (
                );
 
     ELVDS_OBUF lvds_sync (
-                   .I  (prbs_sync),
+                   .I  (psp_start),
                    .O  (sync_p),
                    .OB (sync_n)
+               );
+
+    ELVDS_OBUF lvds_sync_delayed (
+                   .I  (psp_start_delayed),
+                   .O  (sync_delayed_p),
+                   .OB (sync_delayed_n)
                );
 
 
@@ -238,6 +272,7 @@ module top (
                  .generator_enable_o (gen_enable),
                  .pulse_ticks_o       (uart_pulse_ticks),
                  .delay_ticks_o       (uart_delay_ticks),
+                 .sync_delay_ticks_o  (uart_sync_delay_ticks),
                  .length_o            (uart_length),
                  .active_banks_i      (uart_active_banks),
                  .published_banks_o   (uart_published_banks),
