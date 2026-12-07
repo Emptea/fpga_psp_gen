@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GAO_CONFIG>
+    <Version>3.0</Version>
+    <Mode>Standard</Mode>
+    <AoCore index="0" sample_clock="clk" trig_type="0" storage_depth="16384" window_num="1" capture_amount="16384" trigger_pos="256" module_name="top" force_trigger_by_falling_edge="false">
+        <SignalList>
+            <Bus name="uart_rx_data[7:0]">
+                <Signal>uart_rx_data[7]</Signal>
+                <Signal>uart_rx_data[6]</Signal>
+                <Signal>uart_rx_data[5]</Signal>
+                <Signal>uart_rx_data[4]</Signal>
+                <Signal>uart_rx_data[3]</Signal>
+                <Signal>uart_rx_data[2]</Signal>
+                <Signal>uart_rx_data[1]</Signal>
+                <Signal>uart_rx_data[0]</Signal>
+            </Bus>
+            <Signal>uart_rx</Signal>
+            <Signal>uart_tx</Signal>
+            <Signal>uart_rx_valid</Signal>
+            <Signal>uart_rx_ready</Signal>
+            <Signal>uart_tx_valid</Signal>
+            <Signal>uart_tx_ready</Signal>
+            <Signal>rst_n</Signal>
+        </SignalList>
+        <Triggers>
+            <Trigger index="0">
+                <Bus name="uart_debug[6:0]">
+                    <Signal>uart_rx</Signal>
+                    <Signal>uart_tx</Signal>
+                    <Signal>uart_rx_valid</Signal>
+                    <Signal>uart_rx_ready</Signal>
+                    <Signal>uart_tx_valid</Signal>
+                    <Signal>uart_tx_ready</Signal>
+                    <Signal>rst_n</Signal>
+                </Bus>
+            </Trigger>
+        </Triggers>
+        <MatchUnits>
+            <MatchUnit index="0" enabled="1" match_type="1" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="FXXXXXX" value1="0000000" trigger="0"/>
+        </MatchUnits>
+        <Expressions type="Static">
+            <Expression>M0</Expression>
+        </Expressions>
+    </AoCore>
+    <GAO_ID>1100101100010110</GAO_ID>
+</GAO_CONFIG>

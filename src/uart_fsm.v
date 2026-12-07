@@ -1,0 +1,122 @@
+module uart_fsm (
+    input  wire       clk_i,
+    input  wire       rstn_i,
+    input  wire [7:0] rx_data_i,
+    input  wire       rx_valid_i,
+    output wire       rx_ready_o,
+    output reg  [1:0] generator_enable_o,
+    output reg  [7:0] pulse_ticks_o,
+    output reg [15:0] delay_ticks_o,
+    output reg        timing_update_o,
+    output wire [7:0] tx_data_o,
+    output wire       tx_valid_o,
+    input  wire       tx_ready_i
+);
+    localparam [2:0] HEADER = 3'd0, COMMAND = 3'd1, GENERATOR = 3'd2,
+                     ARGUMENT = 3'd3, CRC_HIGH = 3'd4, CRC_LOW = 3'd5;
+    localparam [7:0] SYNC_BYTE = 8'hAA, SET_ENABLE = 8'h01;
+    localparam [7:0] SET_PULSE = 8'h02, SET_DELAY = 8'h03;
+    localparam [7:0] RESPONSE_HEADER = 8'hBB, STATUS_OK = 8'h00;
+
+    reg [2:0] state;
+    reg [7:0] command_byte, argument_byte, crc_high_byte;
+    reg [7:0] generator_byte;
+    reg [15:0] crc;
+    reg [39:0] response;
+    reg [2:0] response_bytes_left;
+
+    // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, MSB first, xorout 0.
+    // Request CRC covers header, command, generator and argument.
+    function [15:0] crc_next;
+        input [15:0] current;
+        input [7:0] data;
+        reg [15:0] remainder;
+        integer bit_index;
+        begin
+            remainder = current ^ {data, 8'h00};
+            for (bit_index = 0; bit_index < 8; bit_index = bit_index + 1)
+                remainder = (remainder << 1) ^
+                            (remainder[15] ? 16'h1021 : 16'h0000);
+            crc_next = remainder;
+        end
+    endfunction
+
+    wire [15:0] response_crc = crc_next(
+        crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), command_byte), STATUS_OK);
+
+    assign rx_ready_o = rstn_i && !tx_valid_o;
+    assign tx_data_o = response[39:32];
+    assign tx_valid_o = (response_bytes_left != 0);
+
+    wire command_supported = (command_byte == SET_ENABLE && argument_byte <= 8'h01) ||
+                             (command_byte == SET_PULSE) || (command_byte == SET_DELAY);
+    wire [3:0] timing_offset = {generator_byte[0], 3'b000};
+
+    always @(posedge clk_i or negedge rstn_i) begin
+        if (!rstn_i) begin
+            state <= HEADER;
+            command_byte <= 8'h00;
+            generator_byte <= 8'h00;
+            argument_byte <= 8'h00;
+            crc_high_byte <= 8'h00;
+            crc <= 16'hFFFF;
+            generator_enable_o <= 2'b11;
+            pulse_ticks_o <= 8'd4;
+            delay_ticks_o <= 16'd0;
+            timing_update_o <= 1'b0;
+            response <= 40'h0;
+            response_bytes_left <= 3'd0;
+        end else if (tx_valid_o) begin
+            if (tx_ready_i) begin
+                response <= {response[31:0], 8'h00};
+                response_bytes_left <= response_bytes_left - 3'd1;
+            end
+        end else if (rx_valid_i && rx_ready_o) begin
+            case (state)
+                HEADER: if (rx_data_i == SYNC_BYTE) begin
+                    crc <= crc_next(16'hFFFF, rx_data_i);
+                    state <= COMMAND;
+                end
+                COMMAND: begin
+                    command_byte <= rx_data_i;
+                    crc <= crc_next(crc, rx_data_i);
+                    state <= GENERATOR;
+                end
+                GENERATOR: begin
+                    generator_byte <= rx_data_i;
+                    crc <= crc_next(crc, rx_data_i);
+                    state <= ARGUMENT;
+                end
+                ARGUMENT: begin
+                    argument_byte <= rx_data_i;
+                    crc <= crc_next(crc, rx_data_i);
+                    state <= CRC_HIGH;
+                end
+                CRC_HIGH: begin
+                    crc_high_byte <= rx_data_i;
+                    state <= CRC_LOW;
+                end
+                CRC_LOW: begin
+                    if ({crc_high_byte, rx_data_i} == crc && command_supported &&
+                        generator_byte <= 8'h01) begin
+                        case (command_byte)
+                            SET_ENABLE: generator_enable_o[generator_byte[0]] <= argument_byte[0];
+                            SET_PULSE: begin
+                                pulse_ticks_o <= argument_byte;
+                                timing_update_o <= ~timing_update_o;
+                            end
+                            SET_DELAY: begin
+                                delay_ticks_o[timing_offset +: 8] <= argument_byte;
+                                timing_update_o <= ~timing_update_o;
+                            end
+                        endcase
+                        response <= {RESPONSE_HEADER, command_byte, STATUS_OK, response_crc};
+                        response_bytes_left <= 3'd5;
+                    end
+                    state <= HEADER;
+                end
+                default: state <= HEADER;
+            endcase
+        end
+    end
+endmodule

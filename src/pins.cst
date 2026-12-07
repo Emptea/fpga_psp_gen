@@ -1,0 +1,25 @@
+// Clock 27 MHz
+IO_LOC "clk" 52;
+IO_PORT "clk" IO_TYPE=LVCMOS33;
+
+// LED
+IO_LOC "led" 10;
+IO_PORT "led" IO_TYPE=LVCMOS18;
+
+// LVDS DATA
+IO_LOC "data0_p" 29,30;
+IO_PORT "data0_p" PULL_MODE=NONE;
+
+// LVDS CLOCK
+IO_LOC "data1_p" 27,28;
+IO_PORT "data1_p" PULL_MODE=NONE;
+
+// LVDS SYNC
+IO_LOC "sync_p" 25,26;
+IO_PORT "sync_p" PULL_MODE=NONE;
+
+// Onboard USB-UART (BL702), 3.3 V.
+IO_LOC "uart_rx" 18;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "uart_tx" 17;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33;
