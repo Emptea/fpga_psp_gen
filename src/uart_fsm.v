@@ -28,7 +28,9 @@ module uart_fsm (
     localparam [7:0] SYNC_BYTE = 8'hAA, SET_ENABLE = 8'h01;
     localparam [7:0] SET_PULSE = 8'h02, SET_DELAY = 8'h03;
     localparam [7:0] SET_LENGTH = 8'h04, SET_CUSTOM = 8'h05, RESPONSE_HEADER = 8'hBB;
-    localparam [7:0] SET_SYNC_DELAY = 8'h06;
+    localparam [7:0] GET_VERSION = 8'h00, SET_SYNC_DELAY = 8'h06;
+    localparam [7:0] VERSION_MAJOR = 8'd1;
+    localparam [7:0] VERSION_MINOR = 8'd0;
     localparam [7:0] STATUS_OK = 8'h00, STATUS_BAD_LENGTH = 8'h01;
     localparam [7:0] STATUS_UNKNOWN_COMMAND = 8'h02, STATUS_BAD_GENERATOR = 8'h03;
 
@@ -40,7 +42,7 @@ module uart_fsm (
     reg [7:0] generator_byte;
     reg [7:0] length_low_byte;
     reg [15:0] crc;
-    reg [39:0] response;
+    reg [47:0] response;
     reg [2:0] response_bytes_left;
     reg [8:0] upload_index;
     reg [1:0] upload_bank;
@@ -76,7 +78,8 @@ module uart_fsm (
                         requested_length == 16'd2047 || requested_length == 16'd4095;
     wire command_known = (command_byte == SET_ENABLE) || (command_byte == SET_PULSE) ||
                          (command_byte == SET_DELAY) || (command_byte == SET_LENGTH) ||
-                         (command_byte == SET_CUSTOM) || (command_byte == SET_SYNC_DELAY);
+                         (command_byte == SET_CUSTOM) || (command_byte == SET_SYNC_DELAY) ||
+                         (command_byte == GET_VERSION);
     wire [7:0] response_status =
         !command_known ? STATUS_UNKNOWN_COMMAND :
         (generator_byte > 8'h01) ? STATUS_BAD_GENERATOR :
@@ -85,7 +88,9 @@ module uart_fsm (
         crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), command_byte), response_status);
 
     assign rx_ready_o = rstn_i && !tx_valid_o;
-    assign tx_data_o = response[39:32];
+    wire [15:0] version_crc = crc_next(crc_next(
+        crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), GET_VERSION), VERSION_MAJOR), VERSION_MINOR);
+    assign tx_data_o = response[47:40];
     assign tx_valid_o = (response_bytes_left != 0);
 
     wire silent_argument_error = command_byte == SET_ENABLE &&
@@ -114,11 +119,11 @@ module uart_fsm (
             upload_index <= 0;
             upload_bank <= 0;
             timing_update_o <= 1'b0;
-            response <= 40'h0;
+            response <= 48'h0;
             response_bytes_left <= 3'd0;
         end else if (tx_valid_o) begin
             if (tx_ready_i) begin
-                response <= {response[31:0], 8'h00};
+                response <= {response[39:0], 8'h00};
                 response_bytes_left <= response_bytes_left - 3'd1;
             end
         end else if (rx_valid_i && rx_ready_o) begin
@@ -136,7 +141,9 @@ module uart_fsm (
                 GENERATOR: begin
                     generator_byte <= rx_data_i;
                     crc <= crc_next(crc, rx_data_i);
-                    if (command_byte == SET_CUSTOM) begin
+                    if (command_byte == GET_VERSION) begin
+                        state <= CRC_HIGH;
+                    end else if (command_byte == SET_CUSTOM) begin
                         // Keep both the bank being played and the published bank intact.
                         if (active_bank != 0 && published_bank != 0)
                             upload_bank <= 2'd0;
@@ -202,8 +209,13 @@ module uart_fsm (
                                 end
                             endcase
                         end
-                        response <= {RESPONSE_HEADER, command_byte, response_status, response_crc};
-                        response_bytes_left <= 3'd5;
+                         if (command_byte == GET_VERSION && response_status == STATUS_OK) begin
+                             response <= {RESPONSE_HEADER, GET_VERSION, VERSION_MAJOR, VERSION_MINOR, version_crc};
+                             response_bytes_left <= 3'd6;
+                         end else begin
+                             response <= {RESPONSE_HEADER, command_byte, response_status, response_crc, 8'h00};
+                             response_bytes_left <= 3'd5;
+                         end
                     end
                     state <= HEADER;
                 end

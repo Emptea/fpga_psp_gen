@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--generator", type=byte_value, choices=(0, 1), default=0,
                         help="generator index (default: 0)")
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("version", help="read the FPGA bitstream version")
     commands.add_parser("on", help="enable PSP")
     commands.add_parser("off", help="disable PSP")
     commands.add_parser("width", help="set shared bit duration for both generators").add_argument(
@@ -60,7 +61,9 @@ def main():
         print("Install pySerial: python -m pip install pyserial", file=sys.stderr)
         return 1
 
-    if args.action == "upload":
+    if args.action == "version":
+        command, argument = 0x00, b""
+    elif args.action == "upload":
         command = 0x05
         try:
             if args.file.suffix.lower() == ".txt":
@@ -83,7 +86,7 @@ def main():
     else:
         command, argument = (0x02 if args.action == "width" else 0x03), args.ticks
 
-    if args.action not in ("length", "upload"):
+    if args.action not in ("version", "length", "upload"):
         argument = bytes((argument,))
     request = frame(0xAA, command, args.generator, *argument)
     try:
@@ -91,13 +94,19 @@ def main():
             port.reset_input_buffer()
             print(f"TX: {request.hex(' ').upper()}", flush=True)
             port.write(request)
-            response = port.read(5)
+            response = port.read(6 if command == 0x00 else 5)
     except serial.SerialException as exc:
         print(f"UART error: {exc}", file=sys.stderr)
         return 1
 
     received = response.hex(" ").upper() if response else "<timeout>"
     print(f"RX: {received}")
+    if command == 0x00:
+        if len(response) != 6 or response != frame(0xBB, command, *response[2:4]):
+            print("Invalid FPGA version response", file=sys.stderr)
+            return 1
+        print(f"{response[2]}.{response[3]}")
+        return 0
     if command == 0x04 and response == frame(0xBB, command, 0x01):
         print("FPGA rejected the PSP length", file=sys.stderr)
         return 1
