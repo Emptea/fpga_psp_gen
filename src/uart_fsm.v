@@ -30,7 +30,7 @@ module uart_fsm (
     localparam [7:0] SET_LENGTH = 8'h04, SET_CUSTOM = 8'h05, RESPONSE_HEADER = 8'hBB;
     localparam [7:0] GET_VERSION = 8'h00, SET_SYNC_DELAY = 8'h06;
     localparam [7:0] VERSION_MAJOR = 8'd1;
-    localparam [7:0] VERSION_MINOR = 8'd1;
+    localparam [7:0] VERSION_MINOR = 8'd2;
     localparam [7:0] STATUS_OK = 8'h00, STATUS_BAD_LENGTH = 8'h01;
     localparam [7:0] STATUS_UNKNOWN_COMMAND = 8'h02, STATUS_BAD_GENERATOR = 8'h03;
 
@@ -84,8 +84,8 @@ module uart_fsm (
         !command_known ? STATUS_UNKNOWN_COMMAND :
         (generator_byte > 8'h01) ? STATUS_BAD_GENERATOR :
         (command_byte == SET_LENGTH && !length_valid) ? STATUS_BAD_LENGTH : STATUS_OK;
-    wire [15:0] response_crc = crc_next(
-        crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), command_byte), response_status);
+    reg [15:0] response_command_crc;
+    reg [15:0] response_crc;
 
     assign rx_ready_o = rstn_i && !tx_valid_o;
     wire [15:0] version_crc = crc_next(crc_next(
@@ -135,6 +135,7 @@ module uart_fsm (
                 end
                 COMMAND: begin
                     command_byte <= rx_data_i;
+                    response_command_crc <= crc_next(crc_next(16'hFFFF, RESPONSE_HEADER), rx_data_i);
                     crc <= crc_next(crc, rx_data_i);
                     state <= GENERATOR;
                 end
@@ -178,6 +179,7 @@ module uart_fsm (
                 end
                 CRC_HIGH: begin
                     crc_high_byte <= rx_data_i;
+                    response_crc <= crc_next(response_command_crc, response_status);
                     state <= CRC_LOW;
                 end
                 CRC_LOW: begin
