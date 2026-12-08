@@ -7,7 +7,7 @@ module uart_fsm (
     output reg  [1:0] generator_enable_o,
     output reg  [7:0] pulse_ticks_o,
     output reg [15:0] delay_ticks_o,
-    output reg [7:0] sync_delay_ticks_o,
+    output reg [15:0] sync_delay_ticks_o, sync_width_ticks_o,
     output reg [11:0] length_o,
     input wire [3:0] active_banks_i,
     output reg [3:0] published_banks_o,
@@ -29,8 +29,9 @@ module uart_fsm (
     localparam [7:0] SET_PULSE = 8'h02, SET_DELAY = 8'h03;
     localparam [7:0] SET_LENGTH = 8'h04, SET_CUSTOM = 8'h05, RESPONSE_HEADER = 8'hBB;
     localparam [7:0] GET_VERSION = 8'h00, SET_SYNC_DELAY = 8'h06;
+    localparam [7:0] SET_SYNC_WIDTH = 8'h07;
     localparam [7:0] VERSION_MAJOR = 8'd1;
-    localparam [7:0] VERSION_MINOR = 8'd2;
+    localparam [7:0] VERSION_MINOR = 8'd3;
     localparam [7:0] STATUS_OK = 8'h00, STATUS_BAD_LENGTH = 8'h01;
     localparam [7:0] STATUS_UNKNOWN_COMMAND = 8'h02, STATUS_BAD_GENERATOR = 8'h03;
 
@@ -79,7 +80,7 @@ module uart_fsm (
     wire command_known = (command_byte == SET_ENABLE) || (command_byte == SET_PULSE) ||
                          (command_byte == SET_DELAY) || (command_byte == SET_LENGTH) ||
                          (command_byte == SET_CUSTOM) || (command_byte == SET_SYNC_DELAY) ||
-                         (command_byte == GET_VERSION);
+                         (command_byte == SET_SYNC_WIDTH) || (command_byte == GET_VERSION);
     wire [7:0] response_status =
         !command_known ? STATUS_UNKNOWN_COMMAND :
         (generator_byte > 8'h01) ? STATUS_BAD_GENERATOR :
@@ -100,7 +101,8 @@ module uart_fsm (
     always @(posedge clk_i or negedge rstn_i) begin
         if (!rstn_i) begin
             rx_idle_ticks <= 20'd0;
-            sync_delay_ticks_o <= 8'd0;
+            sync_delay_ticks_o <= 16'd0;
+            sync_width_ticks_o <= 16'h0101;
             state <= HEADER;
             command_byte <= 8'h00;
             generator_byte <= 8'h00;
@@ -196,7 +198,11 @@ module uart_fsm (
                                     timing_update_o <= ~timing_update_o;
                                 end
                                 SET_SYNC_DELAY: begin
-                                    sync_delay_ticks_o <= argument_byte;
+                                     sync_delay_ticks_o[timing_offset +: 8] <= argument_byte;
+                                     timing_update_o <= ~timing_update_o;
+                                 end
+                                 SET_SYNC_WIDTH: begin
+                                     sync_width_ticks_o[timing_offset +: 8] <= argument_byte;
                                     timing_update_o <= ~timing_update_o;
                                 end
                                 SET_LENGTH: begin

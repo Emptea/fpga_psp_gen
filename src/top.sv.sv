@@ -12,8 +12,10 @@ module top (
 
         output wire sync_p,
         output wire sync_n,
-        output wire sync_delayed_p,
-        output wire sync_delayed_n,
+        output wire sync0_delayed_p,
+        output wire sync0_delayed_n,
+        output wire sync1_delayed_p,
+        output wire sync1_delayed_n,
 
         input  wire uart_rx,
         output wire uart_tx
@@ -56,7 +58,7 @@ module top (
     wire [1:0] gen_enable;
     wire [7:0] uart_pulse_ticks;
     wire [15:0] uart_delay_ticks;
-    wire [7:0] uart_sync_delay_ticks;
+    wire [15:0] uart_sync_delay_ticks, uart_sync_width_ticks;
     wire [11:0] uart_length;
     wire [3:0] uart_published_banks, active_banks;
     wire [1:0] uart_custom_enable, frame_custom;
@@ -71,7 +73,7 @@ module top (
     wire uart_timing_update;
     reg [7:0] psp_pulse_ticks;
     reg [15:0] psp_delay_ticks;
-    reg [7:0] psp_sync_delay_ticks;
+    reg [15:0] psp_sync_delay_ticks, psp_sync_width_ticks;
     reg [11:0] psp_length;
     reg [3:0] psp_published_banks, frame_banks;
     reg [1:0] psp_custom_enable;
@@ -83,17 +85,44 @@ module top (
     reg [1:0] gen_enable_sync;
     (* syn_keep = 1 *) reg [1:0] psp_reset_sync;
     wire psp_start;
-    reg [255:0] sync_history;
-    wire psp_start_delayed = psp_sync_delay_ticks == 0 ? psp_start :
-         sync_history[psp_sync_delay_ticks];
+    wire [1:0] delayed_sync;
+    genvar sync_channel;
+    generate
+        for (sync_channel = 0; sync_channel < 2; sync_channel = sync_channel + 1) begin : sync_pulse
+            wire [7:0] delay_ticks = psp_sync_delay_ticks[sync_channel*8 +: 8];
+            wire [7:0] width_ticks = psp_sync_width_ticks[sync_channel*8 +: 8];
+            reg [15:0] delay_low, delay_high;
+            reg [254:0] pending;
+            wire [255:0] shifted = {1'b0, pending};
+            wire trigger_pulse = pending[0] || (psp_start && delay_low[0] && delay_high[0]);
+            reg [7:0] ticks_left;
 
-    always @(posedge clk_100mhz)
-    begin
-        if (!psp_reset_sync[1])
-            sync_history <= 256'd0;
-        else
-            sync_history <= {sync_history[254:1], psp_start, 1'b0};
-    end
+            always @(posedge clk_100mhz) begin
+                delay_low <= 16'b1 << delay_ticks[3:0];
+                delay_high <= 16'b1 << delay_ticks[7:4];
+            end
+
+            for (genvar slot = 0; slot < 255; slot = slot + 1) begin : delay_slot
+                localparam [7:0] DELAY = slot + 1;
+                always @(posedge clk_100mhz)
+                    pending[slot] <= psp_reset_sync[1] &&
+                        (shifted[slot+1] ||
+                         (psp_start && delay_low[DELAY[3:0]] && delay_high[DELAY[7:4]]));
+            end
+
+            assign delayed_sync[sync_channel] = psp_reset_sync[1] &&
+                                               (trigger_pulse || ticks_left != 0);
+            always @(posedge clk_100mhz) begin
+                if (!psp_reset_sync[1])
+                    ticks_left <= 0;
+                else if (trigger_pulse)
+                    ticks_left <= width_ticks == 0 ? 8'd0 : width_ticks - 1'b1;
+                else if (ticks_left != 0)
+                    ticks_left <= ticks_left - 1'b1;
+            end
+        end
+    endgenerate
+
     wire [7:0] frame_pulse_reload;
     wire [11:0] frame_length;
 
@@ -121,7 +150,8 @@ module top (
             timing_update_seen <= 1'b0;
             psp_pulse_ticks <= 8'd4;
             psp_delay_ticks <= 16'd0;
-            psp_sync_delay_ticks <= 8'd0;
+            psp_sync_delay_ticks <= 16'd0;
+            psp_sync_width_ticks <= 16'h0101;
             psp_length <= 12'd127;
             psp_published_banks <= 0;
             psp_custom_enable <= 0;
@@ -142,6 +172,7 @@ module top (
                 psp_pulse_ticks <= uart_pulse_ticks;
                 psp_delay_ticks <= uart_delay_ticks;
                 psp_sync_delay_ticks <= uart_sync_delay_ticks;
+                psp_sync_width_ticks <= uart_sync_width_ticks;
                 psp_length <= uart_length;
                 psp_published_banks <= uart_published_banks;
                 psp_custom_enable <= uart_custom_enable;
@@ -233,13 +264,13 @@ module top (
     // ========================================
     // COMPLEMENTARY DIFFERENTIAL OUTPUT BUFFERS
     // ========================================
-    ELVDS_OBUF lvds_data (
+    ELVDS_OBUF lvds_data0 (
                    .I  (prbs0_data),
                    .O  (data0_p),
                    .OB (data0_n)
                );
 
-    ELVDS_OBUF lvds_clk (
+    ELVDS_OBUF lvds_data1 (
                    .I  (prbs1_data),
                    .O  (data1_p),
                    .OB (data1_n)
@@ -251,11 +282,18 @@ module top (
                    .OB (sync_n)
                );
 
-    ELVDS_OBUF lvds_sync_delayed (
-                   .I  (psp_start_delayed),
-                   .O  (sync_delayed_p),
-                   .OB (sync_delayed_n)
+    ELVDS_OBUF lvds_sync0_delayed (
+                    .I  (delayed_sync[0]),
+                   .O  (sync0_delayed_p),
+                   .OB (sync0_delayed_n)
                );
+
+     ELVDS_OBUF lvds_sync1_delayed (
+                    .I  (delayed_sync[1]),
+                   .O  (sync1_delayed_p),
+                   .OB (sync1_delayed_n)
+               );
+
 
 
     (* syn_keep = 1 *) wire [7:0] uart_rx_data;
@@ -273,6 +311,7 @@ module top (
                  .pulse_ticks_o       (uart_pulse_ticks),
                  .delay_ticks_o       (uart_delay_ticks),
                  .sync_delay_ticks_o  (uart_sync_delay_ticks),
+                 .sync_width_ticks_o  (uart_sync_width_ticks),
                  .length_o            (uart_length),
                  .active_banks_i      (uart_active_banks),
                  .published_banks_o   (uart_published_banks),

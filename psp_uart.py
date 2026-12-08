@@ -47,6 +47,9 @@ def main():
     commands.add_parser("sync-delay", help="set delayed SYNC output in ticks").add_argument(
         "ticks", type=byte_value
     )
+    commands.add_parser("sync-width", help="set delayed SYNC pulse width in ticks").add_argument(
+        "ticks", type=byte_value
+    )
     commands.add_parser("length", help="set shared PSP length (127, 255, 511, 1023, 2047, 4095)").add_argument(
         "bits", type=word_value
     )
@@ -83,6 +86,8 @@ def main():
         command, argument = 0x01, int(args.action == "on")
     elif args.action == "sync-delay":
         command, argument = 0x06, args.ticks
+    elif args.action == "sync-width":
+        command, argument = 0x07, args.ticks
     else:
         command, argument = (0x02 if args.action == "width" else 0x03), args.ticks
 

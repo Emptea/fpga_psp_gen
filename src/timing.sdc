@@ -14,5 +14,5 @@ set_max_delay -from [get_clocks {clk}] -to [get_regs {psp_pulse_ticks* psp_delay
 # Capture is qualified by the synchronized toggle, not by adjacent clock edges.
 set_false_path -hold -from [get_clocks {clk}] -to [get_regs {psp_pulse_ticks* psp_delay_ticks* psp_length* psp_published_banks* psp_custom_enable* psp_first_bytes*}]
 set_false_path -to [get_regs {active_banks_meta*}]
-set_max_delay -from [get_clocks {clk}] -to [get_regs {psp_sync_delay_ticks*}] 10
-set_false_path -hold -from [get_clocks {clk}] -to [get_regs {psp_sync_delay_ticks*}]
+set_max_delay -from [get_clocks {clk}] -to [get_regs {psp_sync_delay_ticks* psp_sync_width_ticks*}] 10
+set_false_path -hold -from [get_clocks {clk}] -to [get_regs {psp_sync_delay_ticks* psp_sync_width_ticks*}]
